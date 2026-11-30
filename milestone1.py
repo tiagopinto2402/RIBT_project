@@ -11,6 +11,7 @@ from datasets import load_dataset
 from nltk.tokenize import wordpunct_tokenize
 from nltk.corpus import stopwords
 from nltk.stem import PorterStemmer
+from sklearn.model_selection import train_test_split
 
 # Configure the NLTK data directory (AI assisted)
 nltk_data_dir = Path(__file__).resolve().parent / ".venv" / "nltk_data"
@@ -72,18 +73,89 @@ def prepare_dataset():
         }
 
 
-    #Transformações em Dataframes
+    # Convert to DataFrames
     corpusDataframe = pd.DataFrame(corpus)
     corpusDataframe["tokens"] = corpusDataframe["text"].apply(preprocess_text)
 
     queriesDataframe = pd.DataFrame(queries)
-    queriesDataframe["tokens"] = queriesDataframe["query"].apply(preprocess_text)
 
-    # print(corpusDataframe)
-    # print(queriesDataframe)
+    # Split queries into training and testing
+    trainQueries, testQueries = train_test_split(
+        queriesDataframe,
+        test_size=0.1,
+        random_state=42
+    )    
 
-    return corpusDataframe, queriesDataframe, qrels
+    trainQueriesDataframe = pd.DataFrame(trainQueries)
+    trainQueriesDataframe["tokens"] = trainQueriesDataframe["query"].apply(preprocess_text)
 
+    testQueriesDataframe = pd.DataFrame(testQueries)
+    testQueriesDataframe["tokens"] = testQueriesDataframe["query"].apply(preprocess_text)
+
+    trainQrels = {
+        qid: qrels[qid]
+        for qid in trainQueriesDataframe["qid"]
+    }
+
+    testQrels = {
+        qid: qrels[qid]
+        for qid in testQueriesDataframe["qid"]
+    }
+
+    print("Training queries:", len(trainQueriesDataframe))
+    print("Testing queries:", len(testQueriesDataframe))
+
+    return (
+        corpusDataframe,
+        trainQueriesDataframe,
+        testQueriesDataframe,
+        trainQrels,
+        testQrels
+    )
+
+def add_extra_documents(corpus, n_extra=10000):
+
+    extra_dataset = load_dataset("qiaojin/PubMedQA","pqa_unlabeled",split="train",streaming=True)
+
+    existing_ids = set(corpus["docno"].astype(str))
+    extra_docs = []
+
+    for item in extra_dataset:
+        pmid = str(item["pubid"])
+
+        # Avoid duplicate documents
+        if pmid in existing_ids:
+            continue
+
+        context_list = item["context"]["contexts"]
+        full_text = " ".join(context_list).strip()
+
+        if not full_text:
+            continue
+
+        extra_docs.append({
+            "docno": pmid,
+            "text": full_text,
+            "tokens": preprocess_text(full_text)
+        })
+
+        existing_ids.add(pmid)
+
+        if len(extra_docs) >= n_extra:
+            break
+
+    extra_corpus = pd.DataFrame(extra_docs)
+
+    # Combine original and additional documents
+    corpus = pd.concat(
+        [corpus, extra_corpus],
+        ignore_index=True
+    )
+
+    print(f"Total documents: {len(corpus)}")
+    print(f"Added documents: {len(extra_corpus)}")
+
+    return corpus
 
 def indexing(corpus, index_path="./index_pubmedqa"):
     documents = []
@@ -138,7 +210,19 @@ def run_bm25(queriesDataframe, model):
     #Utilização do modelo
     results = model.transform(topics[["qid", "query"]])
 
-    #print(results)
+    # selected_qids = results["qid"].drop_duplicates().head(10)
+
+    # top_results = (
+    #     results[results["qid"].isin(selected_qids)]
+    #     .sort_values(["qid", "score"], ascending=[True, False])
+    #     .groupby("qid")
+    #     .head(3)
+    # )
+
+    # print(
+    #     top_results[["query", "docno", "score", "rank"]]
+    #     .to_string(index=False)
+    # )
 
     return results
 
@@ -188,7 +272,13 @@ def evaluation_pytrec(results, qrels):
 
 
 # Execute the pipeline
-corpusDataframe, queriesDataframe, qrels = prepare_dataset()
+corpusDataframe, trainQueriesDataframe, testQueriesDataframe, trainQrels, testQrels = prepare_dataset()
+
+
+corpusDataframe = add_extra_documents(corpusDataframe, n_extra=10000)
+
+print(corpusDataframe)
+print("Total documents:", len(corpusDataframe))
 
 index = indexing(corpusDataframe)
 
@@ -196,9 +286,10 @@ index = indexing(corpusDataframe)
 model = bm25(index, k1=1.2, b=0.75, top_k=100)
 
 # Run retrieval
-results = run_bm25(queriesDataframe, model)
+testResults = run_bm25(testQueriesDataframe, model)
+trainResults = run_bm25(trainQueriesDataframe, model)
 
-metrics = evaluation_pytrec(results, qrels)
+metrics = evaluation_pytrec(testResults, testQrels)
 
 print("\n" + "="*50)
 print(" TABELA DE RESULTADOS DA MILESTONE 1 (pytrec_eval)")
