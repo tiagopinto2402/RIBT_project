@@ -1,0 +1,2 @@
+Model,Quantization,Device,VRAM_GB,RAM_Before_Model_GB,RAM_After_Model_GB,RAM_After_Inference_GB,Average_Latency_ms,Maximum_Latency_ms,Total_Parameters,Trainable_Parameters,Trainable_Percentage
+microsoft/Phi-3-mini-4k-instruct,4-bit NF4,cpu,N/A (CPU only),0.795,4.502,4.502,249858.2,291059.79,2009140224,0,0.0
